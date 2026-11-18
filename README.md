@@ -75,6 +75,23 @@ npm run dist
 
 The installer is written under `src-tauri/target/release/bundle/nsis/`. You can also run `Start.bat` on Windows to build when needed and launch the desktop app.
 
+### Ubuntu preview
+
+The Linux preview targets Ubuntu 24.04 on x86-64. Use Ubuntu Desktop or Ubuntu on WSL 2 with [WSL GUI support](https://learn.microsoft.com/en-us/windows/wsl/tutorials/gui-apps). On WSL, keep the checkout in the Linux filesystem, for example `~/InsynDoc`.
+
+Install Node.js 22 and stable Rust. Then install the [Tauri Linux prerequisites](https://v2.tauri.app/start/prerequisites/#linux) and the desktop portal used by native file dialogs:
+
+```sh
+sudo apt update
+sudo apt install build-essential libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev xdg-utils xdg-desktop-portal-gtk
+npm ci
+npm run dev
+```
+
+Run `npm run dist:linux` to build a `.deb` under `src-tauri/target/release/bundle/deb/`. The **Test And Build** workflow also builds the `InsynDoc-Ubuntu-Preview` artifact. Extract the artifact and install the package with `sudo apt install ./InsynDoc_<version>_amd64.deb`.
+
+Use your package manager to install newer builds or remove the preview. PDF download and installed font discovery are currently available on Windows only.
+
 ## Development commands
 
 | Command | Description |
@@ -85,6 +102,7 @@ The installer is written under `src-tauri/target/release/bundle/nsis/`. You can 
 | `npm run typecheck` | Run the TypeScript type checker. |
 | `npm run test:rust` | Run the Rust tests. |
 | `npm run dist` | Build the Windows NSIS installer. |
+| `npm run dist:linux` | Build the Ubuntu preview package. |
 
 ## Release notes
 

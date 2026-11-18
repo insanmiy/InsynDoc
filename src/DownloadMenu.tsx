@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ExportFormat } from './document-export';
+import { isLinuxDesktopApp } from './bridge';
 import { Icon } from './Icon';
 
 const formats: readonly { format: ExportFormat; label: string }[] = [
@@ -14,6 +15,7 @@ const formats: readonly { format: ExportFormat; label: string }[] = [
 ];
 
 export function DownloadMenu({ disabled, onDownload }: { disabled: boolean; onDownload: (format: ExportFormat) => Promise<void> }) {
+  const availableFormats = isLinuxDesktopApp() ? formats.filter(({ format }) => format !== 'pdf') : formats;
   const [open, setOpen] = useState(false);
   const container = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -59,6 +61,6 @@ export function DownloadMenu({ disabled, onDownload }: { disabled: boolean; onDo
       const current = buttons.indexOf(document.activeElement as HTMLButtonElement);
       const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : (current + (event.key === 'ArrowUp' ? -1 : 1) + buttons.length) % buttons.length;
       buttons[next]?.focus();
-    }}>{formats.map(({ format, label }) => <button key={format} role="menuitem" tabIndex={-1} onClick={() => void download(format)}>{label}</button>)}</div>}
+    }}>{availableFormats.map(({ format, label }) => <button key={format} role="menuitem" tabIndex={-1} onClick={() => void download(format)}>{label}</button>)}</div>}
   </div>;
 }

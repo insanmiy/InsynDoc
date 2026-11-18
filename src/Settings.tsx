@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { chooseLinkBrowser, isDesktopApp } from './bridge';
+import { chooseLinkBrowser, isDesktopApp, isLinuxDesktopApp } from './bridge';
 import { Modal } from './Modal';
 import { Icon, type IconName } from './Icon';
 import { INTERFACE_STYLES, parseSnippetExpansions, type Preferences, type SnippetExpansion, type Theme } from './preferences';
@@ -39,7 +39,12 @@ export function Settings({ open, onClose, preferences, onChange, appVersion, onC
   const [activeSection, setActiveSection] = useState<SettingsSection>('appearance');
   const panels = useRef<HTMLDivElement>(null);
   const desktopApp = isDesktopApp();
-  const visibleSections = sections.filter((section) => desktopApp || section.id !== 'uninstall');
+  const linuxDesktop = isLinuxDesktopApp();
+  const visibleSections = sections.filter(({ id }) => {
+    if (id === 'uninstall') return desktopApp && !linuxDesktop;
+    if (id === 'updates') return !linuxDesktop;
+    return true;
+  });
 
   function syncActiveSection(panel: HTMLDivElement): void {
     const readingLine = panel.getBoundingClientRect().top + 48;

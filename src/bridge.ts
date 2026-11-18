@@ -239,6 +239,10 @@ export function isDesktopApp(): boolean {
   return isTauri();
 }
 
+export function isLinuxDesktopApp(): boolean {
+  return isDesktopApp() && /\bLinux\b/.test(navigator.userAgent);
+}
+
 export async function openUninstaller(): Promise<void> {
   await invoke('open_uninstaller');
 }

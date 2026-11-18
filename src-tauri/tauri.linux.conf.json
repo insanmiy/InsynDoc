@@ -1,0 +1,17 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "targets": ["deb"],
+    "createUpdaterArtifacts": false,
+    "fileAssociations": [{
+      "ext": ["docx"],
+      "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    }],
+    "linux": {
+      "deb": {
+        "depends": ["xdg-desktop-portal", "xdg-utils"],
+        "desktopTemplate": "insyndoc.desktop"
+      }
+    }
+  }
+}

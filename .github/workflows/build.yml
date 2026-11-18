@@ -12,16 +12,15 @@ concurrency:
   group: build-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  CARGO_HOME: 'C:\actions-runner\.cargo'
-  RUSTUP_HOME: 'C:\actions-runner\.rustup'
-  npm_config_cache: 'C:\actions-runner\.npm'
-
 jobs:
   windows:
     name: Windows Tests And Installer
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 45
+    env:
+      CARGO_HOME: 'C:\actions-runner\.cargo'
+      RUSTUP_HOME: 'C:\actions-runner\.rustup'
+      npm_config_cache: 'C:\actions-runner\.npm'
     steps:
       - name: Protect Local Paths
         shell: powershell
@@ -82,4 +81,54 @@ jobs:
         with:
           name: InsynDoc-Windows-Installer
           path: src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+
+  linux:
+    name: Ubuntu Tests And Preview Package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check Out Source
+        uses: actions/checkout@v4
+
+      - name: Set Up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Set Up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install System Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential desktop-file-utils libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev xdg-utils
+
+      - name: Install Dependencies
+        run: npm ci
+
+      - name: Build Linux Package
+        run: npm run dist:linux -- -- --locked
+
+      - name: Run Rust Tests
+        run: npm run test:rust -- --locked
+
+      - name: Verify Linux Package
+        run: |
+          package=(src-tauri/target/release/bundle/deb/*.deb)
+          test "${#package[@]}" -eq 1
+          test "$(dpkg-deb --field "${package[0]}" Architecture)" = amd64
+          dpkg-deb --extract "${package[0]}" "$RUNNER_TEMP/insyndoc-package"
+          test -x "$RUNNER_TEMP/insyndoc-package/usr/bin/insyndoc"
+          desktop="$RUNNER_TEMP/insyndoc-package/usr/share/applications/InsynDoc.desktop"
+          desktop-file-validate "$desktop"
+          grep -Fx 'Exec=insyndoc %f' "$desktop"
+          grep -Fx 'MimeType=application/vnd.openxmlformats-officedocument.wordprocessingml.document;' "$desktop"
+
+      - name: Upload Linux Package
+        uses: actions/upload-artifact@v4
+        with:
+          name: InsynDoc-Ubuntu-Preview
+          path: src-tauri/target/release/bundle/deb/*.deb
           if-no-files-found: error

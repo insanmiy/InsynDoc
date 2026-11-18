@@ -1,6 +1,6 @@
-import { isTauri } from '@tauri-apps/api/core';
 import { check, type Update } from '@tauri-apps/plugin-updater';
 import { relaunch } from '@tauri-apps/plugin-process';
+import { isDesktopApp, isLinuxDesktopApp } from './bridge';
 
 export interface PendingUpdate {
   update: Update;
@@ -13,7 +13,7 @@ export type UpdateCheckResult =
   | { status: 'current' | 'error' | 'unsupported'; pending: null };
 
 export async function checkForUpdates(): Promise<UpdateCheckResult> {
-  if (!isTauri()) return { status: 'unsupported', pending: null };
+  if (!isDesktopApp() || isLinuxDesktopApp()) return { status: 'unsupported', pending: null };
   try {
     const update = await check();
     if (!update) return { status: 'current', pending: null };
