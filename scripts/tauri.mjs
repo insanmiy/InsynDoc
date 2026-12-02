@@ -1,11 +1,12 @@
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 
 const env = { ...process.env };
 const localCargo = path.resolve('.tools/cargo');
-if (existsSync(path.join(localCargo, 'bin/cargo.exe'))) {
+const localCargoExecutable = path.join(localCargo, 'bin/cargo.exe');
+if (statSync(localCargoExecutable, { throwIfNoEntry: false })?.size > 0) {
   env.CARGO_HOME = localCargo;
   env.RUSTUP_HOME = path.resolve('.tools/rustup');
   const pathKey = Object.keys(env).find((key) => key.toLowerCase() === 'path') ?? 'PATH';

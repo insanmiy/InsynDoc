@@ -6,6 +6,7 @@ import { readPreferences, storePreferences, type Preferences } from './preferenc
 import { Modal } from './Modal';
 import { Icon } from './Icon';
 import { DownloadMenu } from './DownloadMenu';
+import { UpdateNotes } from './UpdateNotes';
 import { checkForUpdates, findUpdate, installUpdate, type PendingUpdate, type UpdateCheckResult } from './updater';
 import { version as appVersion } from '../package.json';
 
@@ -339,7 +340,7 @@ export function App() {
     </Modal>
     <Modal open={update !== null} title="Update available" onClose={() => { if (!updateInstalling) setUpdate(null); }} className="update-modal">
       <p className="modal-description">InsynDoc {update?.version} is available.</p>
-      {update?.notes && <p className="update-notes">{update.notes}</p>}
+      {update?.notes && <UpdateNotes notes={update.notes} />}
       {updateInstalling && <p className="modal-description" role="status">{updateProgress?.total ? `Downloading update... ${Math.min(100, Math.round(updateProgress.downloaded / updateProgress.total * 100))}%` : 'Downloading update...'}</p>}
       {updateError && <p className="form-error" role="alert">{updateError}</p>}
       <footer className="modal-footer">

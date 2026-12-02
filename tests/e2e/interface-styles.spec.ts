@@ -10,6 +10,7 @@ test('Switch Interfaces Without Replacing The Document And Restore The Saved Cho
   await page.goto('http://127.0.0.1:1420');
   const editor = page.getByRole('textbox', { name: 'Document content' });
   await expect(editor).toBeVisible();
+  await expect(page.locator('html')).toHaveAttribute('data-interface', 'classic');
   await editor.focus();
   await page.keyboard.insertText('A Quiet Place To Think');
   await page.getByRole('combobox', { name: 'Paragraph style', exact: true }).click();
@@ -25,7 +26,7 @@ test('Switch Interfaces Without Replacing The Document And Restore The Saved Cho
   await page.keyboard.press('Enter');
   await page.keyboard.insertText('Gather The Ideas. Find The Thread. Write The Next Page.');
   await page.evaluate(() => document.fonts.ready);
-  await page.screenshot({ path: testInfo.outputPath('default-studio.png') });
+  await page.screenshot({ path: testInfo.outputPath('default-classic.png') });
 
   for (const theme of ['Light', 'Dark']) {
     for (const style of INTERFACE_STYLES) {

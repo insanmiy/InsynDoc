@@ -37,7 +37,7 @@ export interface Preferences {
 
 export const PREFERENCES_KEY = 'insyndoc.preferences.v1';
 export const DEFAULT_PREFERENCES: Preferences = {
-  interfaceStyle: 'studio',
+  interfaceStyle: 'classic',
   theme: 'light', showRuler: true, showOutline: true, showWordCount: true, rulerUnit: 'inch', wordGoal: 0, browserPath: null, checkSpelling: true, updateNotifications: true, spellingWords: [], spellingCorrections: [],
   smartPunctuation: true, snippetExpansions: [], sanitizeMetadataOnExport: true, autoRecovery: true, localFonts: true
 };
