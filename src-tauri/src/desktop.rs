@@ -198,19 +198,16 @@ fn save_request(body: &InvokeBody) -> Result<(SaveMetadata, Vec<u8>), String> {
 
 #[tauri::command]
 async fn open_startup_document(startup: State<'_, StartupDocument>, sessions: State<'_, FileSessions>) -> Result<Response, String> {
-    let Some(path) = startup.take()? else { return document_response(None, &[]) };
-    let read_path = path.clone();
-    let check_path = path.clone();
-    let (bytes, name, import_format, registered) = tauri::async_runtime::spawn_blocking(move || {
-        if check_path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("docx")) {
-            files::read_document(&read_path).map(|bytes| (bytes, files::document_name(&check_path), None, true))
-        } else {
-            files::read_import(&read_path).map(|(bytes, format)| (bytes, files::document_name(&check_path), Some(format), false))
-        }
-    })
-        .await.map_err(|error| format!("Could not open the startup document. {error}"))??;
-    let token = if registered { sessions.register(path)? } else { String::new() };
-    document_response(Some(SavedFile { token, name, import_format }), &bytes)
+    let Some(preload) = startup.take_preloaded()? else { return document_response(None, &[]) };
+    let preloaded = if preload.is_finished() {
+        preload.into_result()?
+    } else {
+        tauri::async_runtime::spawn_blocking(move || preload.into_result())
+            .await
+            .map_err(|error| format!("Could not open the startup document. {error}"))??
+    };
+    let token = if preloaded.registered { sessions.register(preloaded.path)? } else { String::new() };
+    document_response(Some(SavedFile { token, name: preloaded.name, import_format: preloaded.import_format }), &preloaded.bytes)
 }
 
 #[tauri::command]
@@ -446,15 +443,81 @@ fn caps_lock_on() -> bool {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn system_prefers_dark() -> bool {
+    use windows_registry::CURRENT_USER;
+
+    CURRENT_USER
+        .open(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+        .and_then(|key| key.get_u32("AppsUseLightTheme"))
+        .map(|value| value == 0)
+        .unwrap_or(false)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn system_prefers_dark() -> bool {
+    false
+}
+
 pub fn run() {
+    let worker_threads = std::thread::available_parallelism()
+        .map(|count| count.get().clamp(4, 8))
+        .unwrap_or(6);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(worker_threads)
+        .enable_all()
+        .build()
+        .ok();
+    if let Some(runtime) = &runtime {
+        tauri::async_runtime::set(runtime.handle().clone());
+    }
+
+    // Start font enumeration and startup document preloading before WebView2 initializes.
+    std::thread::spawn(|| {
+        let _ = fonts::installed_fonts();
+    });
+    let startup = StartupDocument::from_args(std::env::args_os());
+
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .manage(FileSessions::default())
-        .manage(StartupDocument::from_args(std::env::args_os()))
+        .manage(startup)
         .manage(RecentAccess::default())
-        .setup(|_app| {
-            let _ = tauri::async_runtime::spawn_blocking(fonts::installed_fonts);
+        .setup(|app| {
+            let config = app
+                .config()
+                .app
+                .windows
+                .iter()
+                .find(|window| window.label == "main")
+                .or_else(|| app.config().app.windows.first())
+                .cloned()
+                .ok_or("Missing main window configuration.")?;
+            let startup = app.state::<StartupDocument>();
+            let initial_title = startup.initial_title();
+            let has_startup_document = startup.has_document();
+            let caps_lock = caps_lock_on();
+            let system_dark = system_prefers_dark();
+            let background = if system_dark {
+                tauri::webview::Color(17, 19, 24, 255)
+            } else {
+                tauri::webview::Color(241, 243, 247, 255)
+            };
+            let encoded_title = serde_json::to_string(&initial_title)
+                .unwrap_or_else(|_| "\"Untitled.docx | InsynDoc\"".to_string());
+            let init_script = format!(
+                "window.__INSYNDOC_INIT__ = {{ hasStartupDocument: {has_startup_document}, capsLock: {caps_lock}, initialTitle: {encoded_title}, systemDark: {system_dark} }};"
+            );
+            let builder = tauri::WebviewWindowBuilder::from_config(app, &config)?
+                .title(initial_title)
+                .background_color(background)
+                .initialization_script(&init_script);
+            #[cfg(target_os = "windows")]
+            let builder = builder.additional_browser_args(
+                "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-background-networking --disable-component-update --disable-sync --no-first-run --disable-domain-reliability --disable-default-apps",
+            );
+            builder.build()?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![open_external_link, choose_link_browser, open_uninstaller, open_startup_document, open_document, save_document, rename_document, document_statistics, recent_documents, remember_document, clear_recent_documents, open_recent_document, export_plain_text, download_document, download_pdf, write_document_snapshot, list_document_snapshots, read_document_snapshot, document_snapshot_status, save_document_template, list_document_templates, read_document_template, delete_document_template, installed_fonts, read_font_file, caps_lock_on])

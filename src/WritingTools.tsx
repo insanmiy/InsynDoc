@@ -27,18 +27,21 @@ export function WritingTools({ tool, onClose }: { tool: WritingTool | null; onCl
   const [equation, setEquation] = useState('x^2 + y^2 = z^2');
 
   useEffect(() => {
+    if (!tool) return;
     setError(null);
     setQuery('');
     setOpenedAt(new Date());
   }, [tool]);
 
-  const dates = [
+  if (!tool) return null;
+
+  const dates = tool === 'date' ? [
     openedAt.toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' }),
     openedAt.toLocaleDateString(),
     `${openedAt.getFullYear()}-${String(openedAt.getMonth() + 1).padStart(2, '0')}-${String(openedAt.getDate()).padStart(2, '0')}`,
     openedAt.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }),
     openedAt.toLocaleString(undefined, { dateStyle: 'long', timeStyle: 'short' })
-  ];
+  ] : [];
 
   function finishInsert(result: ReturnType<NonNullable<typeof editor>['exec']>): void {
     if (!result.ok) { setError('This content cannot be inserted at the current selection. Choose an editable location and try again.'); return; }

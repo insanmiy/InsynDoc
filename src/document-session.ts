@@ -1,7 +1,6 @@
 import type { DesktopBridge, DocumentFile, SnapshotInfo, SnapshotStatus, TemplateInfo } from './bridge';
-import { documentSnapshotStatus, listDocumentSnapshots, listDocumentTemplates, readDocumentSnapshot, readDocumentTemplate, saveDocumentTemplate, writeDocumentSnapshot } from './bridge';
+import { documentSnapshotStatus, listDocumentSnapshots, listDocumentTemplates, readDocumentSnapshot, readDocumentTemplate, readStartupInit, saveDocumentTemplate, writeDocumentSnapshot } from './bridge';
 import type { ExportFormat } from './document-export';
-import { sanitizeDocxMetadata } from './document-sanitize';
 
 // The Startup Document Request Starts Before The Editor Bundle Loads So File Opens Do Not Wait.
 let startupRequest: Promise<DocumentFile | null> | null = null;
@@ -105,7 +104,9 @@ export class DocumentSession {
 
   private async saveBytes(): Promise<Uint8Array> {
     const bytes = await this.adapter!.save();
-    return this.hooks.sanitizeMetadata?.() ? sanitizeDocxMetadata(bytes) : bytes;
+    if (!this.hooks.sanitizeMetadata?.()) return bytes;
+    const { sanitizeDocxMetadata } = await import('./document-sanitize');
+    return sanitizeDocxMetadata(bytes);
   }
 
   private async saveCurrent(saveAs: boolean): Promise<boolean> {
@@ -168,22 +169,28 @@ export class DocumentSession {
     this.adoptedStartupFile = file;
   };
 
-  openStartup = (): Promise<void> => this.run('Opening document', async () => {
-    const adopted = this.adoptedStartupFile;
-    if (adopted) {
-      this.adoptedStartupFile = null;
+  openStartup = (): Promise<void> => {
+    if (!this.adoptedStartupFile && (this.startupRequested || !this.bridge.openStartup || readStartupInit()?.hasStartupDocument === false || startupResult === null)) {
       this.startupRequested = true;
-      this.revision = 0;
-      this.update({ name: adopted.name, token: adopted.token || null, dirty: this.state.dirty });
-      if (adopted.token) await this.bridge.remember?.(adopted.token).catch(() => undefined);
-      return;
+      return Promise.resolve();
     }
-    if (this.startupRequested || !this.bridge.openStartup) return;
-    this.startupRequested = true;
-    if (!await this.canReplace()) return;
-    const file = await (startupRequest ?? this.bridge.openStartup());
-    if (file) await this.loadFile(file);
-  });
+    return this.run('Opening document', async () => {
+      const adopted = this.adoptedStartupFile;
+      if (adopted) {
+        this.adoptedStartupFile = null;
+        this.startupRequested = true;
+        this.revision = 0;
+        this.update({ name: adopted.name, token: adopted.token || null, dirty: this.state.dirty });
+        if (adopted.token) await this.bridge.remember?.(adopted.token).catch(() => undefined);
+        return;
+      }
+      if (this.startupRequested || !this.bridge.openStartup) return;
+      this.startupRequested = true;
+      if (!await this.canReplace()) return;
+      const file = await (startupRequest ?? this.bridge.openStartup());
+      if (file) await this.loadFile(file);
+    });
+  };
 
   openRecent = (token: string): Promise<void> => this.run('Opening recent document', async () => {
     if (!this.bridge.openRecent || !await this.canReplace()) return;

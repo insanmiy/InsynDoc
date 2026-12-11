@@ -3,6 +3,32 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { ExportFormat } from './document-export';
 import type { Theme } from './preferences';
 
+export interface StartupInit {
+  hasStartupDocument: boolean;
+  capsLock: boolean;
+  initialTitle: string;
+  systemDark: boolean;
+}
+
+export function readStartupInit(): StartupInit | null {
+  if (typeof window === 'undefined') return null;
+  const value = (window as Window & { __INSYNDOC_INIT__?: unknown }).__INSYNDOC_INIT__;
+  if (typeof value !== 'object' || value === null) return null;
+  const candidate = value as Partial<StartupInit>;
+  if (
+    typeof candidate.hasStartupDocument !== 'boolean'
+    || typeof candidate.capsLock !== 'boolean'
+    || typeof candidate.initialTitle !== 'string'
+    || typeof candidate.systemDark !== 'boolean'
+  ) return null;
+  return {
+    hasStartupDocument: candidate.hasStartupDocument,
+    capsLock: candidate.capsLock,
+    initialTitle: candidate.initialTitle,
+    systemDark: candidate.systemDark
+  };
+}
+
 export interface SavedFile {
   token: string;
   name: string;
@@ -211,9 +237,15 @@ export async function watchClose(handler: () => void): Promise<() => void> {
   });
 }
 
+let titleInitialized = false;
+
 export async function setWindowTitle(name: string, dirty: boolean): Promise<void> {
-  document.title = `${dirty ? '* ' : ''}${name} | InsynDoc`;
-  if (isTauri()) await getCurrentWindow().setTitle(document.title);
+  const next = `${dirty ? '* ' : ''}${name} | InsynDoc`;
+  document.title = next;
+  const first = !titleInitialized;
+  titleInitialized = true;
+  if (first && readStartupInit()?.initialTitle === next) return;
+  if (isTauri()) await getCurrentWindow().setTitle(next);
 }
 
 export async function setWindowTheme(theme: Theme): Promise<void> {

@@ -1,17 +1,17 @@
 import { Component, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { Editor } from '@docx-editor.dev/core/contracts/editor';
-import { countDocumentText, desktop, isCapsLockOn, openUninstaller, watchExternalLinks, setWindowTitle, setWindowTheme, watchClose, type TextStatistics } from './bridge';
+import { countDocumentText, desktop, isCapsLockOn, openUninstaller, readStartupInit, watchExternalLinks, setWindowTitle, setWindowTheme, watchClose, type TextStatistics } from './bridge';
 import { DocumentSession, type DocumentAdapter, type UnsavedChoice } from './document-session';
 import { readPreferences, storePreferences, type Preferences } from './preferences';
 import { Modal } from './Modal';
 import { Icon } from './Icon';
 import { DownloadMenu } from './DownloadMenu';
-import { UpdateNotes } from './UpdateNotes';
-import { checkForUpdates, findUpdate, installUpdate, type PendingUpdate, type UpdateCheckResult } from './updater';
+import type { PendingUpdate, UpdateCheckResult } from './updater';
+import { getLoadedWorkspace, getWorkspaceLoadError, startWorkspaceLoad, type WorkspaceComponent } from './workspace-loader';
 import { version as appVersion } from '../package.json';
 
-const EditorWorkspace = lazy(() => import('./EditorWorkspace'));
 const Settings = lazy(() => import('./Settings').then((module) => ({ default: module.Settings })));
+const UpdateNotes = lazy(() => import('./UpdateNotes').then((module) => ({ default: module.UpdateNotes })));
 
 class EditorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
   state = { failed: false };
@@ -37,7 +37,7 @@ export function App() {
     setConfirmation(true);
   }), { sanitizeMetadata: () => preferencesRef.current.sanitizeMetadataOnExport }));
   const state = useSyncExternalStore(session.subscribe, session.getSnapshot);
-  const [systemDark, setSystemDark] = useState(() => matchMedia('(prefers-color-scheme: dark)').matches);
+  const [systemDark, setSystemDark] = useState(() => readStartupInit()?.systemDark ?? matchMedia('(prefers-color-scheme: dark)').matches);
   const theme = preferences.theme === 'system' ? (systemDark ? 'dark' : 'light') : preferences.theme;
   const browserPathRef = useRef(preferences.browserPath);
   browserPathRef.current = preferences.browserPath;
@@ -56,7 +56,7 @@ export function App() {
   const [pageError, setPageError] = useState<string | null>(null);
   const editorRef = useRef<Editor | null>(null);
   const [focusMode, setFocusMode] = useState(false);
-  const [capsLock, setCapsLock] = useState(false);
+  const [capsLock, setCapsLock] = useState(() => readStartupInit()?.capsLock ?? false);
   const [findOpen, setFindOpen] = useState(false);
   const [replaceMode, setReplaceMode] = useState(false);
   const [findRequest, setFindRequest] = useState(0);
@@ -70,6 +70,18 @@ export function App() {
   const [updateInstalling, setUpdateInstalling] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<{ downloaded: number; total?: number } | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
+  const [Workspace, setWorkspace] = useState<WorkspaceComponent | null>(() => getLoadedWorkspace());
+  const [workspaceFailed, setWorkspaceFailed] = useState(() => getWorkspaceLoadError() !== null);
+
+  useEffect(() => {
+    if (Workspace || workspaceFailed) return;
+    let disposed = false;
+    void startWorkspaceLoad().then(
+      (component) => { if (!disposed) setWorkspace(() => component); },
+      () => { if (!disposed) setWorkspaceFailed(true); }
+    );
+    return () => { disposed = true; };
+  }, [Workspace, workspaceFailed]);
 
   const onReady = useCallback((instance: Editor, adapter: DocumentAdapter) => {
     editorRef.current = instance;
@@ -89,7 +101,7 @@ export function App() {
       if (typeof event.getModifierState === 'function') setCapsLock(event.getModifierState('CapsLock'));
       if ('key' in event && event.key === 'CapsLock') syncCapsLock();
     };
-    syncCapsLock();
+    if (readStartupInit() === null) syncCapsLock();
     media.addEventListener('change', update);
     update();
     window.addEventListener('focus', syncCapsLock);
@@ -112,11 +124,26 @@ export function App() {
     document.documentElement.style.colorScheme = theme;
   }, [theme]);
 
-  useLayoutEffect(() => {
+  const themeSyncedRef = useRef(false);
+  useEffect(() => {
+    if (!themeSyncedRef.current) {
+      themeSyncedRef.current = true;
+      const init = readStartupInit();
+      const matchesNative = preferences.theme === 'system'
+        || (init !== null && preferences.theme === (init.systemDark ? 'dark' : 'light'));
+      if (matchesNative) return;
+    }
     void setWindowTheme(preferences.theme).catch(() => undefined);
   }, [preferences.theme]);
 
-  useEffect(() => { storePreferences(preferences); }, [preferences]);
+  const preferencesMountedRef = useRef(false);
+  useEffect(() => {
+    if (!preferencesMountedRef.current) {
+      preferencesMountedRef.current = true;
+      return;
+    }
+    storePreferences(preferences);
+  }, [preferences]);
 
   useLayoutEffect(() => {
     document.documentElement.dataset.interface = preferences.interfaceStyle;
@@ -128,7 +155,9 @@ export function App() {
     if (!preferences.updateNotifications) return;
     let cancelled = false;
     const timer = window.setTimeout(() => {
-      void findUpdate().then((pending) => { if (!cancelled && pending) setUpdate(pending); });
+      void import('./updater')
+        .then(({ findUpdate }) => findUpdate())
+        .then((pending) => { if (!cancelled && pending) setUpdate(pending); });
     }, 3000);
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [preferences.updateNotifications]);
@@ -136,13 +165,14 @@ export function App() {
   useEffect(() => { void setWindowTitle(state.name, state.dirty).catch(() => undefined); }, [state.name, state.dirty]);
 
   useEffect(() => {
+    if (!state.ready) return;
     let disposed = false;
     let unlisten: (() => void) | undefined;
     void watchClose(() => { void session.close(); }).then((cleanup) => {
       if (disposed) cleanup(); else unlisten = cleanup;
     }).catch(() => undefined);
     return () => { disposed = true; unlisten?.(); };
-  }, [session]);
+  }, [session, state.ready]);
 
   const updatePreferences = useCallback((next: Preferences) => setPreferences(next), []);
   const showFind = useCallback((replace = false) => { setReplaceMode(replace); setFindOpen(true); setFindRequest((value) => value + 1); }, []);
@@ -227,6 +257,7 @@ export function App() {
   }
 
   const checkUpdates = useCallback(async (): Promise<UpdateCheckResult> => {
+    const { checkForUpdates } = await import('./updater');
     const result = await checkForUpdates();
     if (result.pending) setUpdate(result.pending);
     return result;
@@ -248,6 +279,7 @@ export function App() {
     setUpdateError(null);
     setUpdateProgress(null);
     try {
+      const { installUpdate } = await import('./updater');
       await installUpdate(update, (downloaded, total) => setUpdateProgress({ downloaded, total }));
     } catch (error: unknown) {
       setUpdateInstalling(false);
@@ -263,7 +295,7 @@ export function App() {
       <div className="document-heading">
         <div className="document-title-row"><h1>{renaming ? <input className="document-name-input" aria-label="Document name" autoFocus value={titleDraft} onFocus={(event) => event.currentTarget.select()} onChange={(event) => setTitleDraft(event.target.value)} onBlur={() => { setRenaming(false); void session.rename(titleDraft); }} onKeyDown={(event) => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); setRenaming(false); void session.rename(titleDraft).then(() => { if (!session.getSnapshot().error) void (event.shiftKey ? session.exportCopy() : session.save()); }); return; } if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur(); } if (event.key === 'Escape') { event.preventDefault(); setRenaming(false); } }}/>
           : <button className="document-name-button" disabled={unavailable} title="Rename document" onClick={() => { setTitleDraft(state.name.replace(/\.docx$/i, '')); setRenaming(true); }}><span>{state.name}</span><Icon name="edit" size={14}/></button>}</h1><span className={`document-save-indicator ${state.dirty ? 'has-changes' : ''}`} title={state.dirty ? 'Unsaved changes' : 'Your document stays on this device'}><Icon name={state.dirty ? 'save' : 'check'} size={16}/><span>{state.dirty ? 'Unsaved changes' : state.token ? 'Saved locally' : 'New document'}</span></span></div>
-        <nav ref={setMenuHost} className="main-menu-host" aria-label="Document menus" inert={unavailable}>{!state.ready && <div className="menu-placeholder">File<span>Edit</span><span>View</span><span>Insert</span><span>Format</span><span>Tools</span></div>}</nav>
+        <nav ref={setMenuHost} className="main-menu-host" aria-label="Document menus" inert={unavailable}><div className="menu-placeholder">File<span>Edit</span><span>View</span><span>Insert</span><span>Format</span><span>Tools</span></div></nav>
       </div>
       <div className="header-actions">
         <button className="secondary-button import-document" aria-label="Import DOCX" disabled={unavailable} onClick={() => void session.open()} title="Import DOCX (Ctrl+O)"><Icon name="folder" size={16}/><span>Import</span></button>
@@ -278,13 +310,17 @@ export function App() {
 
     <main className={`editor-workspace view-${state.view}`} aria-label="Document editor" aria-busy={state.busy}>
       <div className="editor-container" inert={state.busy}>
-        <EditorBoundary><Suspense fallback={<WorkspaceSkeleton/>}>
-          <EditorWorkspace session={session} theme={theme} preferences={preferences} onPreferences={updatePreferences}
-            menuHost={menuHost} zoomHost={zoomHost} onReady={onReady} onPageCount={setPageCount} onStatistics={setStatistics}
-            onSettings={openSettings} onWordCount={openStatistics} onGoToPage={openGoToPage} onShortcuts={openShortcuts}
-            findOpen={findOpen} replaceMode={replaceMode} findRequest={findRequest} onFind={showFind} onCloseFind={closeFind}
-            focusMode={focusMode} onFocusMode={toggleFocus} />
-        </Suspense></EditorBoundary>
+        <EditorBoundary>
+          {workspaceFailed ? (
+            <div className="editor-failure" role="alert"><Icon name="document" size={32}/><h2>The editor could not start</h2><p>Close and reopen InsynDoc to try again.</p></div>
+          ) : Workspace ? (
+            <Workspace session={session} theme={theme} preferences={preferences} onPreferences={updatePreferences}
+              menuHost={menuHost} zoomHost={zoomHost} onReady={onReady} onPageCount={setPageCount} onStatistics={setStatistics}
+              onSettings={openSettings} onWordCount={openStatistics} onGoToPage={openGoToPage} onShortcuts={openShortcuts}
+              findOpen={findOpen} replaceMode={replaceMode} findRequest={findRequest} onFind={showFind} onCloseFind={closeFind}
+              focusMode={focusMode} onFocusMode={toggleFocus} />
+          ) : <WorkspaceSkeleton/>}
+        </EditorBoundary>
       </div>
       {state.busy && !confirmation && <div className="busy-indicator" role="status">{state.message}…</div>}
       {state.notice && <div className="workspace-notice" role="status"><span>{state.notice}</span><button className="icon-button" onClick={session.clearNotice} aria-label="Dismiss export notification"><Icon name="close" size={16}/></button></div>}
@@ -340,7 +376,7 @@ export function App() {
     </Modal>
     <Modal open={update !== null} title="Update available" onClose={() => { if (!updateInstalling) setUpdate(null); }} className="update-modal">
       <p className="modal-description">InsynDoc {update?.version} is available.</p>
-      {update?.notes && <UpdateNotes notes={update.notes} />}
+      {update?.notes && <Suspense fallback={null}><UpdateNotes notes={update.notes} /></Suspense>}
       {updateInstalling && <p className="modal-description" role="status">{updateProgress?.total ? `Downloading update... ${Math.min(100, Math.round(updateProgress.downloaded / updateProgress.total * 100))}%` : 'Downloading update...'}</p>}
       {updateError && <p className="form-error" role="alert">{updateError}</p>}
       <footer className="modal-footer">

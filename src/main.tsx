@@ -1,10 +1,15 @@
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
-import { desktop } from './bridge';
+import { desktop, readStartupInit } from './bridge';
 import { prefetchStartupDocument } from './document-session';
-import '@docx-editor.dev/core/styles/editor.css';
-import './styles.css';
+import { startWorkspaceLoad } from './workspace-loader';
+import './shell.css';
 
-prefetchStartupDocument(desktop);
+if (readStartupInit()?.hasStartupDocument !== false) {
+  prefetchStartupDocument(desktop);
+}
+
+// Begin loading the editor chunk immediately without React.lazy Suspense throttling.
+void startWorkspaceLoad().catch(() => undefined);
 
 createRoot(document.getElementById('root')!).render(<App />);

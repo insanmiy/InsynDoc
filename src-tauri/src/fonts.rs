@@ -1,7 +1,8 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 
 use serde::Serialize;
 
@@ -25,23 +26,44 @@ fn font_directories() -> Vec<PathBuf> {
     if let Some(windir) = std::env::var_os("WINDIR") {
         directories.push(Path::new(&windir).join("Fonts"));
     }
-    if let (Some(local), Some(appdata)) = (std::env::var_os("LOCALAPPDATA"), std::env::var_os("APPDATA")) {
-        let _ = appdata;
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
         directories.push(Path::new(&local).join("Microsoft").join("Windows").join("Fonts"));
     }
     directories
 }
 
-fn resolve_font_path(raw: &str) -> Option<PathBuf> {
+fn build_font_index(directories: &[PathBuf]) -> HashMap<String, PathBuf> {
+    let mut index = HashMap::new();
+    for directory in directories {
+        let Ok(entries) = fs::read_dir(directory) else { continue; };
+        for entry in entries.flatten() {
+            let Ok(file_type) = entry.file_type() else { continue; };
+            let path = entry.path();
+            if !file_type.is_file() && !(file_type.is_symlink() && path.is_file()) {
+                continue;
+            }
+            let key = entry.file_name().to_string_lossy().to_lowercase();
+            index.entry(key).or_insert(path);
+        }
+    }
+    index
+}
+
+fn resolve_font_path(raw: &str, directories: &[PathBuf], index: &HashMap<String, PathBuf>) -> Option<PathBuf> {
     let raw = raw.trim().trim_matches('"');
     if raw.is_empty() { return None; }
     let path = Path::new(raw);
     if path.is_absolute() { return Some(path.to_path_buf()); }
-    for directory in font_directories() {
-        let candidate = directory.join(raw);
-        if candidate.is_file() { return Some(candidate); }
+    if let Some(found) = index.get(&raw.to_lowercase()) {
+        return Some(found.clone());
     }
-    font_directories().first().map(|directory| directory.join(raw))
+    if raw.contains(['\\', '/']) {
+        for directory in directories {
+            let candidate = directory.join(raw);
+            if candidate.is_file() { return Some(candidate); }
+        }
+    }
+    directories.first().map(|directory| directory.join(raw))
 }
 
 fn style_token(token: &str) -> Option<(Option<u16>, bool)> {
@@ -118,30 +140,19 @@ fn query_registry_fonts() -> Vec<(String, String)> {
     Vec::new()
 }
 
-static FONT_CACHE: OnceLock<Mutex<Option<Vec<InstalledFont>>>> = OnceLock::new();
-
-fn font_cache() -> &'static Mutex<Option<Vec<InstalledFont>>> {
-    FONT_CACHE.get_or_init(|| Mutex::new(None))
-}
+static FONT_CACHE: OnceLock<Vec<InstalledFont>> = OnceLock::new();
 
 pub fn installed_fonts() -> Result<Vec<InstalledFont>, String> {
-    if let Ok(cache) = font_cache().lock() {
-        if let Some(fonts) = cache.as_ref() {
-            return Ok(fonts.clone());
-        }
-    }
-    let fonts = collect_installed_fonts()?;
-    if let Ok(mut cache) = font_cache().lock() {
-        *cache = Some(fonts.clone());
-    }
-    Ok(fonts)
+    Ok(FONT_CACHE.get_or_init(collect_installed_fonts).clone())
 }
 
-fn collect_installed_fonts() -> Result<Vec<InstalledFont>, String> {
+fn collect_installed_fonts() -> Vec<InstalledFont> {
+    let directories = font_directories();
+    let index = build_font_index(&directories);
     let mut seen = HashSet::new();
     let mut fonts = Vec::new();
     for (name, value) in query_registry_fonts() {
-        let Some(path) = resolve_font_path(&value) else { continue; };
+        let Some(path) = resolve_font_path(&value, &directories, &index) else { continue; };
         let extension = path.extension().and_then(|value| value.to_str()).unwrap_or("").to_lowercase();
         if !FONT_EXTENSIONS.contains(&extension.as_str()) { continue; }
         let display = path.to_string_lossy().into_owned();
@@ -152,31 +163,50 @@ fn collect_installed_fonts() -> Result<Vec<InstalledFont>, String> {
             fonts.push(InstalledFont { family, weight, style: if italic { "italic".into() } else { "normal".into() }, path: display.clone() });
         }
     }
-    fonts.sort_by(|left, right| left.family.to_lowercase().cmp(&right.family.to_lowercase()).then(left.weight.cmp(&right.weight)).then(left.style.cmp(&right.style)));
-    Ok(fonts)
+    fonts.sort_by_cached_key(|font| (font.family.to_lowercase(), font.weight, font.style != "italic"));
+    fonts
+}
+
+static ALLOWED_FONT_ROOTS: OnceLock<Vec<PathBuf>> = OnceLock::new();
+
+fn allowed_font_roots() -> &'static [PathBuf] {
+    ALLOWED_FONT_ROOTS.get_or_init(|| {
+        font_directories()
+            .into_iter()
+            .map(|directory| directory.canonicalize().unwrap_or(directory))
+            .collect()
+    })
 }
 
 fn allowed_font_root(path: &Path) -> bool {
-    font_directories().iter().any(|directory| {
-        let root = directory.canonicalize().unwrap_or_else(|_| directory.clone());
-        path.starts_with(&root)
-    })
+    allowed_font_roots().iter().any(|root| path.starts_with(root))
 }
 
 pub fn read_font_file(path: &Path) -> Result<Vec<u8>, String> {
     let canonical = path.canonicalize().map_err(|_| "The font file is unavailable.".to_string())?;
-    if !canonical.is_file() || !allowed_font_root(&canonical) {
+    if !allowed_font_root(&canonical) {
         return Err("The font file is outside the allowed font folders.".into());
     }
     let extension = canonical.extension().and_then(|value| value.to_str()).unwrap_or("").to_lowercase();
     if !FONT_EXTENSIONS.contains(&extension.as_str()) {
         return Err("This file type cannot be used as a font.".into());
     }
-    let metadata = fs::metadata(&canonical).map_err(|error| format!("Could not read the font file. {error}"))?;
+    let file = fs::File::open(&canonical).map_err(|error| format!("Could not read the font file. {error}"))?;
+    let metadata = file.metadata().map_err(|error| format!("Could not read the font file. {error}"))?;
+    if !metadata.is_file() {
+        return Err("The font file is outside the allowed font folders.".into());
+    }
     if metadata.len() > MAX_FONT_BYTES {
         return Err("The font file exceeds the size limit.".into());
     }
-    fs::read(&canonical).map_err(|error| format!("Could not read the font file. {error}"))
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take(MAX_FONT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("Could not read the font file. {error}"))?;
+    if bytes.len() as u64 > MAX_FONT_BYTES {
+        return Err("The font file exceeds the size limit.".into());
+    }
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -194,6 +224,26 @@ mod tests {
         assert_eq!(parse_font_entry("Arial Narrow (TrueType)", "arialn.ttf"), Some(("Arial Narrow".into(), 400, false)));
         assert_eq!(parse_font_entry("Microsoft Sans Serif (TrueType)", "micross.ttf"), Some(("Microsoft Sans Serif".into(), 400, false)));
         assert!(parse_font_entry("(TrueType)", "x.ttf").is_none());
+    }
+
+    #[test]
+    fn resolves_font_paths_from_directory_index_with_priority() {
+        let system_dir = tempfile::tempdir().unwrap();
+        let user_dir = tempfile::tempdir().unwrap();
+        let system_font = system_dir.path().join("SharedFont.TTF");
+        let user_duplicate = user_dir.path().join("sharedfont.ttf");
+        let user_only = user_dir.path().join("CustomUser.otf");
+        fs::write(&system_font, b"sys").unwrap();
+        fs::write(&user_duplicate, b"user").unwrap();
+        fs::write(&user_only, b"custom").unwrap();
+        let directories = vec![system_dir.path().to_path_buf(), user_dir.path().to_path_buf()];
+        let index = build_font_index(&directories);
+        assert_eq!(resolve_font_path("sharedfont.ttf", &directories, &index), Some(system_font));
+        assert_eq!(resolve_font_path("CUSTOMUSER.OTF", &directories, &index), Some(user_only));
+        assert_eq!(
+            resolve_font_path("missing.ttf", &directories, &index),
+            Some(system_dir.path().join("missing.ttf"))
+        );
     }
 
     #[test]

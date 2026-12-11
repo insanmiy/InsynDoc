@@ -5,7 +5,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 
 const fonts = path.resolve('node_modules/@docx-editor.dev/fonts');
-const licensesDirectory = 'public/licenses';
+const licensesDirectory = 'generated-licenses';
 const noticesFile = 'THIRD_PARTY_NOTICES.md';
 const cacheFile = 'node_modules/.cache/insyndoc-prepare-assets.sha256';
 

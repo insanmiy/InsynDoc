@@ -11,6 +11,7 @@ export function Modal({ open, title, onClose, children, className = '' }: {
     if (!dialog.open) dialog.showModal();
     return () => { if (dialog.open) dialog.close(); };
   }, [open]);
+  if (!open) return null;
   return <dialog ref={ref} className={`modal ${className}`} aria-label={title}
     onCancel={(event) => { event.preventDefault(); onClose(); }}
     onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>

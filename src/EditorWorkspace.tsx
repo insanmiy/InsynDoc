@@ -1,9 +1,11 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from 'react';
+import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from 'react';
 import { createPortal } from 'react-dom';
 import { DocxEditor, useDocxEditor, useDocumentOutline, useDocumentSearch, useHeaderFooterState } from '@docx-editor.dev/react';
 import { createT, en, type TranslationKey } from '@docx-editor.dev/i18n';
 import { tableChromeIconPaths } from '@docx-editor.dev/core/editor';
 import type { Editor } from '@docx-editor.dev/core/contracts/editor';
+import '@docx-editor.dev/core/styles/editor.css';
+import './styles.css';
 import { createEditorAdapter, localFonts } from './editor-adapter';
 import { observePageCount } from './page-count';
 import { clearRecentDocuments, countDocumentText, exportPlainText, recentDocuments, type RecentDocument, type TextStatistics } from './bridge';
@@ -16,9 +18,11 @@ import { ParagraphStylePicker } from './ParagraphStylePicker';
 import { replaceDocumentMatches } from './document-replacement';
 import { Spelling } from './Spelling';
 import { installAutoformat } from './autoformat';
-import { TemplateGallery, VersionHistory } from './DocumentPanels';
 import { createBlankDocument } from './blank-document';
 import { paragraphTextOf } from '@docx-editor.dev/core/store';
+
+const TemplateGallery = lazy(() => import('./DocumentPanels').then((module) => ({ default: module.TemplateGallery })));
+const VersionHistory = lazy(() => import('./DocumentPanels').then((module) => ({ default: module.VersionHistory })));
 
 const editorShortcuts = new Map<string, string>([
   ['history.undo', 'Ctrl+Z'],
@@ -123,15 +127,6 @@ function WorkspaceContent(props: WorkspaceProps) {
   const state = useSyncExternalStore(props.session.subscribe, props.session.getSnapshot);
   const { preferences, onPreferences, session } = props;
   useLayoutEffect(() => {
-    const menu = props.menuHost?.querySelector('[role="menubar"]');
-    if (!menu) return;
-    const wideWindow = matchMedia('(min-width: 1100px)');
-    const updateOrientation = () => menu.setAttribute('aria-orientation', preferences.interfaceStyle === 'rail' && wideWindow.matches ? 'vertical' : 'horizontal');
-    updateOrientation();
-    wideWindow.addEventListener('change', updateOrientation);
-    return () => wideWindow.removeEventListener('change', updateOrientation);
-  }, [props.menuHost, preferences.interfaceStyle]);
-  useLayoutEffect(() => {
     if (!editor || !state.ready || state.busy) return;
     return installAutoformat(editor, { smartPunctuation: preferences.smartPunctuation, snippets: preferences.snippetExpansions });
   }, [editor, state.ready, state.busy, state.token, preferences.smartPunctuation, preferences.snippetExpansions]);
@@ -200,6 +195,22 @@ function WorkspaceContent(props: WorkspaceProps) {
   const [writingTool, setWritingTool] = useState<WritingTool | null>(null);
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [chromeReady, setChromeReady] = useState(false);
+  useEffect(() => {
+    if (!editor || chromeReady) return;
+    const frame = requestAnimationFrame(() => setChromeReady(true));
+    return () => cancelAnimationFrame(frame);
+  }, [editor, chromeReady]);
+  useLayoutEffect(() => {
+    if (!chromeReady) return;
+    const menu = props.menuHost?.querySelector('[role="menubar"]');
+    if (!menu) return;
+    const wideWindow = matchMedia('(min-width: 1100px)');
+    const updateOrientation = () => menu.setAttribute('aria-orientation', preferences.interfaceStyle === 'rail' && wideWindow.matches ? 'vertical' : 'horizontal');
+    updateOrientation();
+    wideWindow.addEventListener('change', updateOrientation);
+    return () => wideWindow.removeEventListener('change', updateOrientation);
+  }, [props.menuHost, preferences.interfaceStyle, chromeReady]);
   const toolSelection = useRef<{
     surface: NonNullable<NonNullable<ReturnType<typeof useDocxEditor>>['surface']>;
     selection: ReturnType<NonNullable<NonNullable<ReturnType<typeof useDocxEditor>>['surface']>['state']>['selection'];
@@ -375,25 +386,48 @@ function WorkspaceContent(props: WorkspaceProps) {
 
   useEffect(() => {
     let disposed = false;
-    const refresh = () => { void recentDocuments().then((files) => { if (!disposed) { setRecent(files); setRecentError(null); } }).catch(() => { if (!disposed) setRecentError('Recent files could not be loaded.'); }); };
-    refresh();
+    let idleHandle: number | undefined;
+    let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+    const refresh = () => {
+      void recentDocuments()
+        .then((files) => { if (!disposed) { setRecent(files); setRecentError(null); } })
+        .catch(() => { if (!disposed) setRecentError('Recent files could not be loaded.'); });
+    };
+    if (typeof window.requestIdleCallback === 'function') {
+      idleHandle = window.requestIdleCallback(refresh, { timeout: 1500 });
+    } else {
+      fallbackTimer = setTimeout(refresh, 1500);
+    }
     window.addEventListener('insyndoc:recent-changed', refresh);
-    return () => { disposed = true; window.removeEventListener('insyndoc:recent-changed', refresh); };
+    return () => {
+      disposed = true;
+      if (idleHandle !== undefined && typeof window.cancelIdleCallback === 'function') window.cancelIdleCallback(idleHandle);
+      if (fallbackTimer !== undefined) clearTimeout(fallbackTimer);
+      window.removeEventListener('insyndoc:recent-changed', refresh);
+    };
   }, []);
 
   useEffect(() => { if (props.focusMode) editor?.focus(); }, [props.focusMode, editor]);
 
   useEffect(() => {
     if (!editor) return;
+    return observePageCount(editor, props.onPageCount);
+  }, [editor, props.onPageCount]);
+
+  useEffect(() => {
+    if (!editor || !preferences.showWordCount) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let version = 0;
     let disposed = false;
-    const stopPageCount = observePageCount(editor, props.onPageCount);
     const scheduleStatistics = () => {
       const request = ++version;
       clearTimeout(timer);
       timer = setTimeout(() => {
         const text = editor.query({ type: 'paragraphs' }).map((paragraph) => paragraph.text).join('\n');
+        if (text.length === 0) {
+          if (!disposed && request === version) props.onStatistics({ words: 0, characters: 0, charactersWithoutSpaces: 0 });
+          return;
+        }
         void countDocumentText(text).then((statistics) => {
           if (!disposed && request === version) props.onStatistics(statistics);
         }).catch(() => undefined);
@@ -401,8 +435,8 @@ function WorkspaceContent(props: WorkspaceProps) {
     };
     scheduleStatistics();
     const stopChange = editor.on('change', scheduleStatistics);
-    return () => { disposed = true; clearTimeout(timer); stopPageCount(); stopChange(); };
-  }, [editor, props.onPageCount, props.onStatistics]);
+    return () => { disposed = true; clearTimeout(timer); stopChange(); };
+  }, [editor, props.onStatistics, preferences.showWordCount]);
 
   const menus = <div className={`docx-editor docs-menu ${props.theme === 'dark' ? 'dark' : ''}`} onKeyDownCapture={(event) => {
     if (preferences.interfaceStyle !== 'rail' || !matchMedia('(min-width: 1100px)').matches) return;
@@ -506,8 +540,8 @@ function WorkspaceContent(props: WorkspaceProps) {
   </div>;
 
   return <>
-    {props.menuHost && createPortal(menus, props.menuHost)}
-    <div className="toolbar-shell"><DocxEditor.Toolbar t={translate} className="docs-toolbar" onSave={() => void session.save()}>
+    {chromeReady && props.menuHost && createPortal(menus, props.menuHost)}
+    <div className="toolbar-shell">{chromeReady ? <DocxEditor.Toolbar t={translate} className="docs-toolbar" onSave={() => void session.save()}>
       {['history', 'zoom', 'styles', 'font', 'text', 'script', 'alignment', 'list', 'format', 'review'].map((id) => <DocxEditor.Toolbar.Group key={id} id={id} hidden/>)}
       <DocxEditor.Toolbar.Group id="docs-search" label="Search" pinned>
         <button className="toolbar-menu-search" aria-label="Menus" title="Search the menus (Alt+/)" onClick={() => { openToolFinder(); }}><Icon name="search" size={17}/></button>
@@ -520,7 +554,7 @@ function WorkspaceContent(props: WorkspaceProps) {
       <DocxEditor.Toolbar.Group id="docs-insert" label="Insert" after="docs-paragraph"><DocxEditor.Toolbar.Link/><DocxEditor.Toolbar.ImageInsert/><DocxEditor.Toolbar.TableInsert/></DocxEditor.Toolbar.Group>
       <DocxEditor.Toolbar.Group id="docs-paragraph" label="Paragraph formatting" after="docs-text"><DocxEditor.Toolbar.Alignment/><DocxEditor.Toolbar.LineSpacing/><DocxEditor.Toolbar.BulletList/><DocxEditor.Toolbar.NumberedList/><DocxEditor.Toolbar.Outdent/><DocxEditor.Toolbar.Indent/><DocxEditor.Toolbar.ClearFormatting/></DocxEditor.Toolbar.Group>
       <DocxEditor.Toolbar.Group id="docs-script" label="More text formatting" after="docs-insert"><DocxEditor.Toolbar.Strike/><DocxEditor.Toolbar.Superscript/><DocxEditor.Toolbar.Subscript/></DocxEditor.Toolbar.Group>
-    </DocxEditor.Toolbar><div className="toolbar-end">
+    </DocxEditor.Toolbar> : <div className="docs-toolbar" aria-hidden="true"/>}<div className="toolbar-end">
       {!props.focusMode && <button className={`icon-button ${outlineVisible ? 'active' : ''}`} aria-label="Toggle document outline" aria-pressed={outlineVisible} title="Document outline" onClick={toggleOutline}><Icon name="outline" size={18}/></button>}
       <button className="icon-button" aria-label="Hide menus" title="Hide menus (Ctrl+Shift+F)" onClick={props.onFocusMode}><Icon name="arrowUp" size={18}/></button>
     </div></div>
@@ -543,19 +577,21 @@ function WorkspaceContent(props: WorkspaceProps) {
         buttons[next]?.focus();
       }}>{menuCommands.map((command) => <button key={command.label} onClick={() => { runMenuCommand(command.run); }}><span>{command.label}</span><kbd>{command.shortcut}</kbd></button>)}{menuCommands.length === 0 && <p>No matching tools. Try another search.</p>}</div>
     </Modal>
-    <Spelling preferences={preferences} onPreferences={onPreferences} request={spellingRequest} documentKey={`${state.token}:${state.busy}`}/>
+    {chromeReady && <Spelling preferences={preferences} onPreferences={onPreferences} request={spellingRequest} documentKey={`${state.token}:${state.busy}`}/>}
     <WritingTools tool={writingTool} onClose={() => setWritingTool(null)}/>
-    {templatesOpen && <TemplateGallery session={session} onClose={() => setTemplatesOpen(false)}/>}
-    {historyOpen && <VersionHistory session={session} onClose={() => setHistoryOpen(false)}/>}
+    {templatesOpen && <Suspense fallback={null}><TemplateGallery session={session} onClose={() => setTemplatesOpen(false)}/></Suspense>}
+    {historyOpen && <Suspense fallback={null}><VersionHistory session={session} onClose={() => setHistoryOpen(false)}/></Suspense>}
     {furniture?.editing && <div className="header-footer-strip"><span>Editing {furniture.editing === 'header' ? 'header' : 'footer'}</span><span>Insert page numbers from the insert menu.</span><button onClick={() => editor?.exec({ type: 'exitHeaderFooter' })}>Return to document</button></div>}
     {props.findOpen && <FindPanel replaceMode={props.replaceMode} request={props.findRequest} onClose={props.onCloseFind}/>}
     <div className="workspace-body">
-      {outlineVisible && !props.focusMode && <><button className="outline-backdrop" aria-label="Close document outline" onClick={closeOutline}/><Outline outline={outline} onClose={closeOutline}/></>}
+      {outlineVisible && !props.focusMode && (chromeReady
+        ? <><button className="outline-backdrop" aria-label="Close document outline" onClick={closeOutline}/><Outline outline={outline} onClose={closeOutline}/></>
+        : <aside className="document-outline" aria-hidden="true"/>)}
       <div className="document-stage">
-        {preferences.showRuler && <div className="ruler-wrap"><DocxEditor.HorizontalRuler unit={preferences.rulerUnit}/></div>}
+        {preferences.showRuler && <div className="ruler-wrap">{chromeReady && <DocxEditor.HorizontalRuler unit={preferences.rulerUnit}/>}</div>}
         <DocxEditor.Viewport className="document-viewport">
           <DocxEditor.Content/>
-          <DocxEditor.HyperLink/><DocxEditor.ContentControl/><DocxEditor.Equation/><DocxEditor.ContextMenu/>
+          {chromeReady && <><DocxEditor.HyperLink/><DocxEditor.ContentControl/><DocxEditor.Equation/><DocxEditor.ContextMenu/></>}
           <DocxEditor.OpenFailure/>
         </DocxEditor.Viewport>
       </div>
